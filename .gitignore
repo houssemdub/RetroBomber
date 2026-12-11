@@ -1,0 +1,12 @@
+*.zip
+*.bin
+*.rom
+*.sp1
+!neopen.sp1
+neobombe/
+neogeo/
+neopenbios-master/
+conversation*.md
+__pycache__/
+*.pyc
+RetroBomber/dist/
