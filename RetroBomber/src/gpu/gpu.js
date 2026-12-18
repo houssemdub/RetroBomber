@@ -15,6 +15,7 @@ export class NeoGpu {
     this.autoAnimTimer = 0;
     this.autoAnimSpeed = 0;
     this.shadow = false;
+    this.palLut = new Uint32Array(4096);
   }
 
   loadRoms(sRom, cPairs) {
@@ -90,7 +91,7 @@ export class NeoGpu {
   }
 
   buildPaletteLut(palRam, palBankOffset) {
-    const lut = new Uint32Array(4096);
+    const lut = this.palLut;
     for (let i = 0; i < 4096; i++) {
       const off = palBankOffset + i * 2;
       const w = (palRam[off] << 8) | palRam[off + 1];
@@ -251,6 +252,8 @@ export class ScreenPresenter {
     this.imgData = null;
     this.imgU32 = null;
     this.tex = null;
+    this.uEnhancedLoc = null;
+    this.enhanced = true;
 
     const gl = canvas.getContext("webgl2", { alpha: false, antialias: false });
     if (gl) {
@@ -262,7 +265,15 @@ export class ScreenPresenter {
     }
   }
 
+  setEnhanced(on) {
+    this.enhanced = !!on;
+  }
+
   _initWebGL2(gl) {
+    this.canvas.width = SCREEN_W * 4;
+    this.canvas.height = SCREEN_H * 4;
+    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+
     const vsSrc = `#version 300 es
       out vec2 vUv;
       void main() {
@@ -271,17 +282,74 @@ export class ScreenPresenter {
         gl_Position = vec4(pos, 0.0, 1.0);
       }`;
     const fsSrc = `#version 300 es
-      precision mediump float;
+      precision highp float;
       in vec2 vUv;
       uniform sampler2D uTex;
+      uniform int uEnhanced;
       out vec4 fragColor;
+
+      float cdist(vec3 a, vec3 b) {
+        vec3 d = a - b;
+        float y = dot(d, vec3(0.299, 0.587, 0.114));
+        return abs(y) * 2.0 + dot(abs(d), vec3(0.5, 0.5, 0.5));
+      }
+
+      vec3 fetch(ivec2 p) {
+        return texelFetch(uTex, clamp(p, ivec2(0), ivec2(${SCREEN_W - 1}, ${SCREEN_H - 1})), 0).rgb;
+      }
+
       void main() {
-        fragColor = texture(uTex, vUv);
+        vec2 texSize = vec2(${SCREEN_W}.0, ${SCREEN_H}.0);
+        vec2 p = vUv * texSize;
+        ivec2 ip = ivec2(floor(p));
+        vec3 E = fetch(ip);
+
+        if (uEnhanced == 0) {
+          fragColor = vec4(E, 1.0);
+          return;
+        }
+
+        vec2 f = fract(p) - 0.5;
+        vec3 B = fetch(ip + ivec2(0, -1));
+        vec3 D = fetch(ip + ivec2(-1, 0));
+        vec3 F = fetch(ip + ivec2(1, 0));
+        vec3 H = fetch(ip + ivec2(0, 1));
+
+        // 4x edge-aware diagonal anti-aliasing (EPX/xBR-inspired)
+        float sx = f.x < 0.0 ? -1.0 : 1.0;
+        float sy = f.y < 0.0 ? -1.0 : 1.0;
+        vec3 hNbr = f.x < 0.0 ? D : F;
+        vec3 vNbr = f.y < 0.0 ? B : H;
+        vec3 diag = fetch(ip + ivec2(int(sx), int(sy)));
+        vec3 hOpp = f.x < 0.0 ? F : D;
+        vec3 vOpp = f.y < 0.0 ? H : B;
+
+        const float TH = 0.14;
+        vec3 col = E;
+        bool hvSame = cdist(hNbr, vNbr) < TH;
+        bool diffE = cdist(hNbr, E) > TH && cdist(vNbr, E) > TH;
+        bool notFlat = cdist(hNbr, vOpp) > TH || cdist(vNbr, hOpp) > TH;
+        bool notDiag = cdist(E, diag) > TH || cdist(hNbr, vNbr) < cdist(E, diag);
+
+        if (hvSame && diffE && notFlat && notDiag) {
+          // Distance from the 45-degree corner bevel line |fx| + |fy| = 0.5
+          float d = abs(f.x) + abs(f.y) - 0.5;
+          float w = smoothstep(-0.18, 0.18, d);
+          col = mix(E, 0.5 * (hNbr + vNbr), w);
+        }
+
+        // Subtle vibrancy & crispness boost
+        float luma = dot(col, vec3(0.299, 0.587, 0.114));
+        col = clamp(mix(vec3(luma), col, 1.06), 0.0, 1.0);
+        fragColor = vec4(col, 1.0);
       }`;
     const compile = (type, src) => {
       const s = gl.createShader(type);
       gl.shaderSource(s, src);
       gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+        console.error("Shader compile error:", gl.getShaderInfoLog(s));
+      }
       return s;
     };
     const prog = gl.createProgram();
@@ -289,6 +357,7 @@ export class ScreenPresenter {
     gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fsSrc));
     gl.linkProgram(prog);
     gl.useProgram(prog);
+    this.uEnhancedLoc = gl.getUniformLocation(prog, "uEnhanced");
 
     const tex = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, tex);
@@ -305,6 +374,7 @@ export class ScreenPresenter {
   present(frameBufferU32) {
     if (this.gl) {
       const gl = this.gl;
+      gl.uniform1i(this.uEnhancedLoc, this.enhanced ? 1 : 0);
       gl.bindTexture(gl.TEXTURE_2D, this.tex);
       gl.texSubImage2D(
         gl.TEXTURE_2D, 0, 0, 0, SCREEN_W, SCREEN_H,

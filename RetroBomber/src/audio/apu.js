@@ -16,6 +16,7 @@ export class NeoApu {
     this.readPos = 0;
     this.sampleAccum = 0;
     this.z80CyclesAccum = 0;
+    this.lastSample = 0;
 
     this.ctx = null;
     this.gain = null;
@@ -36,6 +37,7 @@ export class NeoApu {
     this.readPos = 0;
     this.sampleAccum = 0;
     this.z80CyclesAccum = 0;
+    this.lastSample = 0;
   }
 
   writeM68kCmd(val) {
@@ -75,10 +77,15 @@ export class NeoApu {
   drainSamples(out) {
     let i = 0;
     while (i < out.length && this.readPos !== this.writePos) {
-      out[i++] = this.ring[this.readPos];
+      const s = this.ring[this.readPos];
+      this.lastSample = s;
+      out[i++] = s;
       this.readPos = (this.readPos + 1) & (RING_SIZE - 1);
     }
-    while (i < out.length) out[i++] = 0;
+    while (i < out.length) {
+      this.lastSample *= 0.98;
+      out[i++] = this.lastSample;
+    }
   }
 
   async initAudio() {

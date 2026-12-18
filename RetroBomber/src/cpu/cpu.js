@@ -49,6 +49,7 @@ export class M68kCpu {
 
     // Flat basic-block dispatch table
     this.blocks = new Map();
+    this._blockPages = new Array(4096);
     this.onMissingBlock = null;
     this.unimplementedOpcodes = new Map();
     this.unresolvedJumps = new Set();
@@ -400,9 +401,21 @@ export class M68kCpu {
           break;
         }
         const entry = this.pc & 0xFFFFFF;
-        let blk = this.blocks.get(entry);
-        if (!blk && this.onMissingBlock) {
-          blk = this.onMissingBlock(this, entry);
+        const pageIdx = entry >>> 12;
+        let page = this._blockPages[pageIdx];
+        let blk = page ? page[entry & 0xFFF] : undefined;
+        if (!blk) {
+          blk = this.blocks.get(entry);
+          if (!blk && this.onMissingBlock) {
+            blk = this.onMissingBlock(this, entry);
+          }
+          if (blk) {
+            if (!page) {
+              page = new Array(4096);
+              this._blockPages[pageIdx] = page;
+            }
+            page[entry & 0xFFF] = blk;
+          }
         }
         if (!blk) {
           this.unresolvedJumps.add(entry);

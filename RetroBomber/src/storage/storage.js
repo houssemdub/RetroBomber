@@ -4,6 +4,7 @@ const DB_NAME = "RetroBomberDB";
 const DB_VERSION = 1;
 const STORE_ROMS = "roms";
 const KEY_ROM = "last_zip";
+const KEY_BIOS_ZIP = "last_bios_zip";
 
 const KEY_PLAYER_NAME = "rb_player_name";
 const KEY_SCORES = "rb_scoreboard";
@@ -33,51 +34,86 @@ function openDB() {
         db.createObjectStore(STORE_ROMS);
       }
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onblocked = () => reject(new Error("IndexedDB blocked"));
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => db.close();
+      resolve(db);
+    };
     req.onerror = () => reject(req.error);
   });
 }
 
-export async function cacheRom(bytes) {
+async function dbPut(key, val) {
+  let db = null;
   try {
-    const db = await openDB();
+    db = await openDB();
     await new Promise((res, rej) => {
       const tx = db.transaction(STORE_ROMS, "readwrite");
-      tx.objectStore(STORE_ROMS).put(new Uint8Array(bytes), KEY_ROM);
+      tx.objectStore(STORE_ROMS).put(val, key);
       tx.oncomplete = res;
       tx.onerror = () => rej(tx.error);
     });
-    db.close();
-  } catch { /* ignore */ }
-}
-
-export async function loadCachedRom() {
-  try {
-    const db = await openDB();
-    const data = await new Promise((res, rej) => {
-      const tx = db.transaction(STORE_ROMS, "readonly");
-      const req = tx.objectStore(STORE_ROMS).get(KEY_ROM);
-      req.onsuccess = () => res(req.result || null);
-      req.onerror = () => rej(req.error);
-    });
-    db.close();
-    return data ? new Uint8Array(data) : null;
-  } catch {
-    return null;
+  } catch { /* ignore */ } finally {
+    if (db) db.close();
   }
 }
 
-export async function clearCachedRom() {
+async function dbGetBytes(key) {
+  let db = null;
   try {
-    const db = await openDB();
+    db = await openDB();
+    const data = await new Promise((res, rej) => {
+      const tx = db.transaction(STORE_ROMS, "readonly");
+      const req = tx.objectStore(STORE_ROMS).get(key);
+      req.onsuccess = () => res(req.result || null);
+      req.onerror = () => rej(req.error);
+    });
+    return data ? new Uint8Array(data) : null;
+  } catch {
+    return null;
+  } finally {
+    if (db) db.close();
+  }
+}
+
+async function dbDelete(key) {
+  let db = null;
+  try {
+    db = await openDB();
     await new Promise((res, rej) => {
       const tx = db.transaction(STORE_ROMS, "readwrite");
-      tx.objectStore(STORE_ROMS).delete(KEY_ROM);
+      tx.objectStore(STORE_ROMS).delete(key);
       tx.oncomplete = res;
       tx.onerror = () => rej(tx.error);
     });
-    db.close();
-  } catch { /* ignore */ }
+  } catch { /* ignore */ } finally {
+    if (db) db.close();
+  }
+}
+
+export async function cacheRom(bytes) {
+  await dbPut(KEY_ROM, new Uint8Array(bytes));
+}
+
+export async function loadCachedRom() {
+  return dbGetBytes(KEY_ROM);
+}
+
+export async function clearCachedRom() {
+  await dbDelete(KEY_ROM);
+}
+
+export async function cacheBiosZip(bytes) {
+  await dbPut(KEY_BIOS_ZIP, new Uint8Array(bytes));
+}
+
+export async function loadCachedBiosZip() {
+  return dbGetBytes(KEY_BIOS_ZIP);
+}
+
+export async function clearCachedBiosZip() {
+  await dbDelete(KEY_BIOS_ZIP);
 }
 
 export function getPlayerName() {
@@ -119,9 +155,12 @@ export function loadSram() {
 
 export function saveSram(sram) {
   try {
-    let bin = "";
-    for (let i = 0; i < 0x1000; i++) bin += String.fromCharCode(sram[i]);
-    localStorage.setItem(KEY_SRAM, btoa(bin));
+    const CHUNK = 0x4000;
+    const parts = [];
+    for (let i = 0; i < sram.length; i += CHUNK) {
+      parts.push(String.fromCharCode.apply(null, sram.subarray(i, Math.min(i + CHUNK, sram.length))));
+    }
+    localStorage.setItem(KEY_SRAM, btoa(parts.join("")));
   } catch { /* ignore */ }
 }
 
@@ -169,7 +208,7 @@ function mergeScores(...lists) {
     }
   }
   return [...best.values()]
-    .sort((a, b) => b.score - a.score || (a.updated_at || "").localeCompare(b.updated_at || ""))
+    .sort((a, b) => b.score - a.score || (Date.parse(a.updated_at) || 0) - (Date.parse(b.updated_at) || 0))
     .slice(0, 10);
 }
 
@@ -234,7 +273,7 @@ export async function fetchGlobalScores() {
       { headers: SB_HEADERS }
     );
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const remote = await res.json();
+    let remote = await res.json();
     const remoteMap = new Map(remote.map((r) => [r.name, r.score]));
     const minTop10 = remote.length >= 10 ? remote[9].score : 0;
     const stillUnsynced = [];
@@ -243,10 +282,13 @@ export async function fetchGlobalScores() {
       const rBest = remoteMap.get(cand.name) || 0;
       if (cand.score > rBest && (remote.length < 10 || cand.score > minTop10)) {
         try {
-          await postScoreRpc(cand);
+          const updated = await postScoreRpc(cand);
+          if (Array.isArray(updated)) remote = updated;
         } catch {
           stillUnsynced.push(cand);
         }
+      } else if (cand.score > rBest) {
+        stillUnsynced.push(cand);
       }
     }
     saveUnsyncedScores(stillUnsynced);

@@ -1,6 +1,6 @@
 // RetroBomber Main Entry Point — 60 Hz Arcade Loop, ZIP Boot/Cache, Save States, Leaderboard & Cabinet UI
 import { OpenNeoBios } from "./bios/open_bios.js";
-import { parseZipEntries, extractNeoBombeRomSet, decodeBase64 } from "./rom/zip_loader.js";
+import { parseZipEntries, extractNeoBombeRomSet, extractNeoGeoBiosFromZip, decodeBase64 } from "./rom/zip_loader.js";
 import { NeoGpu, ScreenPresenter } from "./gpu/gpu.js";
 import { NeoApu } from "./audio/apu.js";
 import { Input, BUTTON } from "./input/input.js";
@@ -10,6 +10,7 @@ import { applyRebrand } from "./rebrand/rebrand.js";
 import { Cheats } from "./cheats/cheats.js";
 import {
   cacheRom, loadCachedRom, clearCachedRom,
+  cacheBiosZip, loadCachedBiosZip, clearCachedBiosZip,
   getPlayerName, setPlayerName,
   loadKeybindings, saveKeybindings,
   loadSram, saveSram,
@@ -41,6 +42,19 @@ const romDrop = document.getElementById("rom-drop");
 const romBadge = document.getElementById("rom-badge");
 const fpsEl = document.getElementById("fps");
 const toastEl = document.getElementById("toast");
+const hudScoreEl = document.getElementById("hud-score");
+const hudLivesEl = document.getElementById("hud-lives");
+const hudStageEl = document.getElementById("hud-stage");
+const hudScoreLabelEl = document.getElementById("hud-score-label");
+const hudNameEl = document.getElementById("hud-name");
+const btnPauseEl = document.getElementById("btn-pause");
+const btnFullscreenEl = document.getElementById("btn-fullscreen");
+const btnMuteEl = document.getElementById("btn-mute");
+const volSliderEl = document.getElementById("vol-slider");
+const scoreboardEl = document.getElementById("scoreboard");
+const netStatusEl = document.getElementById("net-status");
+const btnLayoutEl = document.getElementById("btn-layout");
+const keyListEl = document.getElementById("key-list");
 
 const bios = new OpenNeoBios();
 const gpu = new NeoGpu();
@@ -58,7 +72,15 @@ let running = false;
 let sessionCheated = false;
 let lastRecordedScore = 0;
 let saveSlot = null;
+let rafId = 0;
+let lastHudScore = "";
+let lastHudLives = "";
+let lastHudStage = "";
+let lastSramSnapshot = null;
 let playerName = getPlayerName() || "";
+let biosMode = localStorage.getItem("rb_bios_mode") === "neogeo" ? "neogeo" : "open";
+let dumpedBios = null;
+let lastCartZipBytes = null;
 let listeningBtn = null;
 let intScale = 0; // 0 = FIT, 2 = 2X, 3 = 3X
 
@@ -85,31 +107,47 @@ function formatScoreDate(iso) {
 }
 
 function renderScoreboard(scores, online = null) {
-  const list = document.getElementById("scoreboard");
-  const net = document.getElementById("net-status");
   if (online !== null) {
-    net.textContent = online ? "GLOBAL" : "LOCAL";
-    net.classList.toggle("online", online);
+    netStatusEl.textContent = online ? "GLOBAL" : "LOCAL";
+    netStatusEl.classList.toggle("online", online);
   }
-  list.innerHTML = "";
+  scoreboardEl.textContent = "";
   if (!scores || !scores.length) {
     const li = document.createElement("li");
-    li.innerHTML = `<span class="score-rank">-</span><span class="score-name">NO SCORES YET</span><span class="score-val">0</span>`;
-    list.appendChild(li);
+    const rankSpan = document.createElement("span");
+    rankSpan.className = "score-rank";
+    rankSpan.textContent = "-";
+    const nameSpan = document.createElement("span");
+    nameSpan.className = "score-name";
+    nameSpan.textContent = "NO SCORES YET";
+    const valSpan = document.createElement("span");
+    valSpan.className = "score-val";
+    valSpan.textContent = "0";
+    li.append(rankSpan, nameSpan, valSpan);
+    scoreboardEl.appendChild(li);
     return;
   }
   scores.forEach((s, i) => {
     const li = document.createElement("li");
     if (playerName && s.name === playerName) li.classList.add("me");
-    const stg = s.stage || 1;
-    const dt = formatScoreDate(s.updated_at);
-    li.innerHTML = `
-      <span class="score-rank">#${i + 1}</span>
-      <span class="score-name">${s.name}</span>
-      <span class="score-val">${String(s.score).padStart(6, "0")}</span>
-      <div class="score-meta"><span>STG ${stg}</span><span>${dt}</span></div>
-    `;
-    list.appendChild(li);
+    const rankSpan = document.createElement("span");
+    rankSpan.className = "score-rank";
+    rankSpan.textContent = `#${i + 1}`;
+    const nameSpan = document.createElement("span");
+    nameSpan.className = "score-name";
+    nameSpan.textContent = String(s.name ?? "");
+    const valSpan = document.createElement("span");
+    valSpan.className = "score-val";
+    valSpan.textContent = String(s.score).padStart(6, "0");
+    const metaDiv = document.createElement("div");
+    metaDiv.className = "score-meta";
+    const stgSpan = document.createElement("span");
+    stgSpan.textContent = `STG ${s.stage || 1}`;
+    const dtSpan = document.createElement("span");
+    dtSpan.textContent = formatScoreDate(s.updated_at);
+    metaDiv.append(stgSpan, dtSpan);
+    li.append(rankSpan, nameSpan, valSpan, metaDiv);
+    scoreboardEl.appendChild(li);
   });
 }
 
@@ -119,9 +157,8 @@ async function refreshGlobalLeaderboard() {
 }
 
 function syncScoreLabel() {
-  const lbl = document.getElementById("hud-score-label");
-  lbl.textContent = sessionCheated ? "SCORE [CHEAT]" : "SCORE";
-  lbl.classList.toggle("unranked", sessionCheated);
+  hudScoreLabelEl.textContent = sessionCheated ? "SCORE [CHEAT]" : "SCORE";
+  hudScoreLabelEl.classList.toggle("unranked", sessionCheated);
 }
 
 function updateCheatButtons() {
@@ -140,19 +177,22 @@ function updateCheatButtons() {
 }
 
 function renderKeyList() {
-  const layoutBtn = document.getElementById("btn-layout");
-  layoutBtn.textContent = input.layout;
-  const list = document.getElementById("key-list");
-  list.innerHTML = "";
+  btnLayoutEl.textContent = input.layout;
+  keyListEl.textContent = "";
   for (const [btn, label] of KEY_LABELS) {
     const row = document.createElement("button");
     row.className = "key-row" + (listeningBtn === btn ? " listening" : "");
-    row.innerHTML = `<span>${label}</span><span class="key-badge">${listeningBtn === btn ? "PRESS KEY" : input.formatKey(btn)}</span>`;
+    const labelSpan = document.createElement("span");
+    labelSpan.textContent = label;
+    const badgeSpan = document.createElement("span");
+    badgeSpan.className = "key-badge";
+    badgeSpan.textContent = listeningBtn === btn ? "PRESS KEY" : input.formatKey(btn);
+    row.append(labelSpan, badgeSpan);
     row.onclick = () => {
       listeningBtn = listeningBtn === btn ? null : btn;
       renderKeyList();
     };
-    list.appendChild(row);
+    keyListEl.appendChild(row);
   }
 }
 
@@ -170,14 +210,39 @@ window.addEventListener("keydown", (e) => {
     renderKeyList();
     return;
   }
-  if (e.key === "F5") { e.preventDefault(); quickSave(); }
-  else if (e.key === "F8") { e.preventDefault(); quickLoad(); }
+  if (e.key === "F5" && running) { e.preventDefault(); quickSave(); }
+  else if (e.key === "F8" && running) { e.preventDefault(); quickLoad(); }
   else if (e.key.toLowerCase() === "p" && document.activeElement?.tagName !== "INPUT") {
     togglePause();
   }
 }, true);
 
+async function loadDumpedBiosFromBytes(zipBytes, persist = true) {
+  const entries = await parseZipEntries(zipBytes, null);
+  const extracted = extractNeoGeoBiosFromZip(entries);
+  dumpedBios = extracted;
+  if (persist) await cacheBiosZip(zipBytes);
+  return extracted;
+}
+
+async function ensureDumpedBios() {
+  if (dumpedBios) return dumpedBios;
+  const cached = await loadCachedBiosZip();
+  if (cached && cached.length > 1024) {
+    try {
+      return await loadDumpedBiosFromBytes(cached, false);
+    } catch {
+      await clearCachedBiosZip();
+    }
+  }
+  if (typeof EMBEDDED_BIOS_ZIP_B64 !== "undefined" && EMBEDDED_BIOS_ZIP_B64) {
+    return await loadDumpedBiosFromBytes(decodeBase64(EMBEDDED_BIOS_ZIP_B64), false);
+  }
+  return null;
+}
+
 async function bootZipBytes(zipBytes, persist = true) {
+  lastCartZipBytes = zipBytes;
   const entries = await parseZipEntries(zipBytes);
   const rom = extractNeoBombeRomSet(entries);
   applyRebrand(rom.pRom);
@@ -185,9 +250,22 @@ async function bootZipBytes(zipBytes, persist = true) {
   apu.loadRoms(rom.mRom, rom.vRom);
 
   const sram = loadSram();
-  bios.initSramDefaults(sram);
+  let activeBiosBytes = bios.getBytes();
+  let activeBiosLabel = "OPEN BIOS";
+  if (biosMode === "neogeo") {
+    const db = await ensureDumpedBios();
+    if (db) {
+      activeBiosBytes = db.bytes;
+      activeBiosLabel = db.name.toUpperCase();
+    } else {
+      biosMode = "open";
+      localStorage.setItem("rb_bios_mode", "open");
+      syncBiosButton();
+    }
+  }
+  if (biosMode === "open") bios.initSramDefaults(sram);
 
-  cpu = new M68kCpu({ romP: rom.pRom, bios: bios.getBytes(), gpu, apu, input, sram });
+  cpu = new M68kCpu({ romP: rom.pRom, bios: activeBiosBytes, gpu, apu, input, sram });
   attachLifter(cpu);
   cheats.attachCpu(cpu);
   cpu.onBeforeFrame = (c) => cheats.apply(c);
@@ -196,12 +274,14 @@ async function bootZipBytes(zipBytes, persist = true) {
   if (persist) await cacheRom(zipBytes);
   sessionCheated = cheats.isAnyOn();
   lastRecordedScore = 0;
+  lastSramSnapshot = new Uint8Array(sram);
   paused = false;
   running = true;
-  document.getElementById("btn-pause").textContent = "Pause";
+  btnPauseEl.textContent = "Pause";
   setCartStatus(true);
   syncScoreLabel();
-  showToast("CARTRIDGE LOADED");
+  showToast(`CARTRIDGE LOADED (${activeBiosLabel})`);
+  scheduleLoop();
 }
 
 function quickSave() {
@@ -234,6 +314,7 @@ function quickLoad() {
   cpu.sram.set(saveSlot.sram);
   gpu.vram.set(saveSlot.vram);
   sessionCheated = saveSlot.sessionCheated || cheats.isAnyOn();
+  lastRecordedScore = 0;
   syncScoreLabel();
   showToast("STATE LOADED (F8)");
 }
@@ -241,8 +322,12 @@ function quickLoad() {
 function togglePause() {
   if (!cpu) return;
   paused = !paused;
-  document.getElementById("btn-pause").textContent = paused ? "Resume" : "Pause";
+  btnPauseEl.textContent = paused ? "Resume" : "Pause";
   showToast(paused ? "PAUSED" : "RESUMED");
+  if (!paused) {
+    lastTime = performance.now();
+    scheduleLoop();
+  }
 }
 
 function resetGame() {
@@ -252,17 +337,30 @@ function resetGame() {
   sessionCheated = cheats.isAnyOn();
   lastRecordedScore = 0;
   paused = false;
-  document.getElementById("btn-pause").textContent = "Pause";
+  btnPauseEl.textContent = "Pause";
   syncScoreLabel();
   showToast("SYSTEM RESET");
+  scheduleLoop();
 }
 
 function updateHudNow() {
   if (!cpu) return;
   const hud = cheats.readHud(cpu);
-  document.getElementById("hud-score").textContent = String(hud.score).padStart(6, "0");
-  document.getElementById("hud-lives").textContent = hud.inGame ? String(hud.lives) : "--";
-  document.getElementById("hud-stage").textContent = hud.inGame ? String(hud.stage) : "--";
+  const scoreStr = String(hud.score).padStart(6, "0");
+  const livesStr = hud.inGame ? String(hud.lives) : "--";
+  const stageStr = hud.inGame ? (hud.stageLabel || String(hud.stage)) : "--";
+  if (scoreStr !== lastHudScore) {
+    hudScoreEl.textContent = scoreStr;
+    lastHudScore = scoreStr;
+  }
+  if (livesStr !== lastHudLives) {
+    hudLivesEl.textContent = livesStr;
+    lastHudLives = livesStr;
+  }
+  if (stageStr !== lastHudStage) {
+    hudStageEl.textContent = stageStr;
+    lastHudStage = stageStr;
+  }
   if (!hud.inGame && !cheats.isAnyOn()) {
     sessionCheated = false;
     lastRecordedScore = 0;
@@ -280,21 +378,30 @@ const nameInput = document.getElementById("name-input");
 function applyPlayerName(raw) {
   playerName = (raw || "BOMBER1").trim().slice(0, 12).toUpperCase() || "BOMBER1";
   setPlayerName(playerName);
-  document.getElementById("hud-name").textContent = playerName;
+  lastRecordedScore = 0;
+  hudNameEl.textContent = playerName;
   nameModal.classList.remove("open");
   apu.initAudio();
 }
-document.getElementById("box-player").onclick = () => {
+const boxPlayerEl = document.getElementById("box-player");
+const openNameModal = () => {
   nameInput.value = playerName;
   nameModal.classList.add("open");
   nameInput.focus();
 };
+boxPlayerEl.onclick = openNameModal;
+boxPlayerEl.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" || e.key === " ") {
+    e.preventDefault();
+    openNameModal();
+  }
+});
 document.getElementById("btn-name-ok").onclick = () => applyPlayerName(nameInput.value);
 nameInput.addEventListener("keydown", (e) => { if (e.key === "Enter") applyPlayerName(nameInput.value); });
 if (!playerName) {
   nameModal.classList.add("open");
 } else {
-  document.getElementById("hud-name").textContent = playerName;
+  hudNameEl.textContent = playerName;
 }
 
 // Toolbar & Drop Handlers
@@ -304,6 +411,15 @@ async function handleZipFile(file) {
   try {
     await apu.initAudio();
     const buf = new Uint8Array(await file.arrayBuffer());
+    if (file.name.toLowerCase().includes("neogeo")) {
+      const db = await loadDumpedBiosFromBytes(buf, true);
+      biosMode = "neogeo";
+      localStorage.setItem("rb_bios_mode", "neogeo");
+      syncBiosButton();
+      if (lastCartZipBytes) await bootZipBytes(lastCartZipBytes, false);
+      else showToast(`BIOS READY: ${db.name.toUpperCase()}`);
+      return;
+    }
     await bootZipBytes(buf, true);
   } catch (err) {
     showToast("ERR: " + err.message);
@@ -313,9 +429,22 @@ document.getElementById("btn-drop-select").onclick = () => { fileEl.value = ""; 
 document.getElementById("btn-insert-rom").onclick = () => { fileEl.value = ""; fileEl.click(); };
 fileEl.onchange = (e) => handleZipFile(e.target.files?.[0]);
 
+let dragDepth = 0;
+window.addEventListener("dragenter", (e) => {
+  e.preventDefault();
+  dragDepth++;
+  romDrop.classList.add("dragover");
+});
+window.addEventListener("dragleave", (e) => {
+  e.preventDefault();
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (dragDepth === 0) romDrop.classList.remove("dragover");
+});
 window.addEventListener("dragover", (e) => { e.preventDefault(); });
 window.addEventListener("drop", (e) => {
   e.preventDefault();
+  dragDepth = 0;
+  romDrop.classList.remove("dragover");
   const f = e.dataTransfer?.files?.[0];
   if (f) handleZipFile(f);
 });
@@ -324,10 +453,70 @@ document.getElementById("btn-pause").onclick = togglePause;
 document.getElementById("btn-reset").onclick = resetGame;
 document.getElementById("btn-save").onclick = quickSave;
 document.getElementById("btn-load").onclick = quickLoad;
+const btnHdEl = document.getElementById("btn-hd");
+function applyHd(on) {
+  presenter.setEnhanced(on);
+  screenWrap.classList.toggle("hd", on);
+  btnHdEl.textContent = on ? "HD: ON" : "HD: OFF";
+  btnHdEl.classList.toggle("active", on);
+  localStorage.setItem("rb_hd", on ? "1" : "0");
+}
+btnHdEl.onclick = () => applyHd(!presenter.enhanced);
+applyHd(localStorage.getItem("rb_hd") !== "0");
 document.getElementById("btn-scanlines").onclick = (e) => {
   const on = screenWrap.classList.toggle("crt");
   e.currentTarget.textContent = on ? "CRT: ON" : "CRT: OFF";
   e.currentTarget.classList.toggle("active", on);
+};
+const btnBiosEl = document.getElementById("btn-bios");
+const biosFileEl = document.getElementById("bios-file");
+function syncBiosButton() {
+  const isNeo = biosMode === "neogeo";
+  btnBiosEl.textContent = isNeo ? "BIOS: NEOGEO" : "BIOS: OPEN";
+  btnBiosEl.classList.toggle("active", isNeo);
+}
+syncBiosButton();
+btnBiosEl.onclick = async () => {
+  await apu.initAudio();
+  if (biosMode === "open") {
+    try {
+      const db = await ensureDumpedBios();
+      if (db) {
+        biosMode = "neogeo";
+        localStorage.setItem("rb_bios_mode", "neogeo");
+        syncBiosButton();
+        if (lastCartZipBytes) await bootZipBytes(lastCartZipBytes, false);
+        else showToast(`BIOS: ${db.name.toUpperCase()}`);
+      } else {
+        biosFileEl.value = "";
+        biosFileEl.click();
+      }
+    } catch (err) {
+      showToast("BIOS ERR: " + err.message);
+    }
+  } else {
+    biosMode = "open";
+    localStorage.setItem("rb_bios_mode", "open");
+    syncBiosButton();
+    if (lastCartZipBytes) await bootZipBytes(lastCartZipBytes, false);
+    else showToast("BIOS: OPEN (NEOPEN)");
+  }
+};
+biosFileEl.onchange = async (e) => {
+  const f = e.target.files?.[0];
+  if (!f) return;
+  try {
+    await apu.initAudio();
+    const buf = new Uint8Array(await f.arrayBuffer());
+    const db = await loadDumpedBiosFromBytes(buf, true);
+    biosMode = "neogeo";
+    localStorage.setItem("rb_bios_mode", "neogeo");
+    syncBiosButton();
+    if (lastCartZipBytes) await bootZipBytes(lastCartZipBytes, false);
+    else showToast(`BIOS READY: ${db.name.toUpperCase()}`);
+  } catch (err) {
+    showToast("BIOS ERR: " + err.message);
+  }
 };
 document.getElementById("btn-scale").onclick = (e) => {
   intScale = intScale === 0 ? 2 : (intScale === 2 ? 3 : 0);
@@ -339,23 +528,57 @@ document.getElementById("btn-scale").onclick = (e) => {
     e.currentTarget.textContent = `Scale: ${intScale}X`;
   }
 };
-document.getElementById("btn-fullscreen").onclick = () => {
+btnFullscreenEl.onclick = () => {
   const cab = document.getElementById("cabinet");
   if (document.fullscreenElement) document.exitFullscreen();
   else cab.requestFullscreen?.();
 };
-document.getElementById("btn-mute").onclick = (e) => {
+document.addEventListener("fullscreenchange", () => {
+  btnFullscreenEl.textContent = document.fullscreenElement ? "Exit Full" : "Full";
+});
+btnMuteEl.onclick = (e) => {
   apu.setMuted(!apu.muted);
   e.currentTarget.textContent = apu.muted ? "Unmute" : "Mute";
   e.currentTarget.classList.toggle("active", apu.muted);
+  localStorage.setItem("rb_muted", apu.muted ? "1" : "0");
 };
-document.getElementById("vol-slider").oninput = (e) => apu.setVolume(parseFloat(e.target.value));
+volSliderEl.oninput = (e) => {
+  const vol = parseFloat(e.target.value);
+  apu.setVolume(vol);
+  localStorage.setItem("rb_volume", String(vol));
+};
+const savedVol = localStorage.getItem("rb_volume");
+if (savedVol !== null) {
+  const vol = parseFloat(savedVol);
+  if (!Number.isNaN(vol)) {
+    volSliderEl.value = String(vol);
+    apu.setVolume(vol);
+  }
+}
+if (localStorage.getItem("rb_muted") === "1") {
+  apu.setMuted(true);
+  btnMuteEl.textContent = "Unmute";
+  btnMuteEl.classList.add("active");
+}
 document.getElementById("btn-clear-cache").onclick = async () => {
   await clearCachedRom();
   cpu = null;
   running = false;
+  paused = false;
+  saveSlot = null;
+  lastRecordedScore = 0;
+  sessionCheated = false;
+  lastSramSnapshot = null;
+  apu.reset();
   setCartStatus(false);
   presenter.clear();
+  lastHudScore = "000000";
+  lastHudLives = "--";
+  lastHudStage = "--";
+  hudScoreEl.textContent = lastHudScore;
+  hudLivesEl.textContent = lastHudLives;
+  hudStageEl.textContent = lastHudStage;
+  syncScoreLabel();
   showToast("CARTRIDGE EJECTED");
 };
 document.getElementById("btn-refresh-scores").onclick = refreshGlobalLeaderboard;
@@ -392,35 +615,53 @@ let fpsFrames = 0;
 let fpsLast = performance.now();
 let sramTick = 0;
 
+function scheduleLoop() {
+  if (!rafId && running && !paused) {
+    rafId = requestAnimationFrame(loop);
+  }
+}
+
+function sramDirty(sram) {
+  if (!lastSramSnapshot || lastSramSnapshot.length !== sram.length) return true;
+  for (let i = 0; i < sram.length; i++) {
+    if (sram[i] !== lastSramSnapshot[i]) return true;
+  }
+  return false;
+}
+
 function loop(now) {
-  requestAnimationFrame(loop);
+  rafId = 0;
+  if (!running || !cpu || paused) return;
+
   const dt = Math.min(now - lastTime, FRAME_MS * 3);
   lastTime = now;
 
-  if (running && cpu && !paused) {
-    accum += dt;
-    let stepped = false;
-    while (accum >= FRAME_MS) {
-      input.pollGamepad();
-      cpu.stepFrame();
-      accum -= FRAME_MS;
-      stepped = true;
-      fpsFrames++;
-      if (++sramTick >= 180) {
-        sramTick = 0;
+  input.pollGamepad();
+  accum += dt;
+  let stepped = false;
+  while (accum >= FRAME_MS) {
+    cpu.stepFrame();
+    accum -= FRAME_MS;
+    stepped = true;
+    fpsFrames++;
+    if (++sramTick >= 180) {
+      sramTick = 0;
+      if (sramDirty(cpu.sram)) {
         saveSram(cpu.sram);
+        lastSramSnapshot = new Uint8Array(cpu.sram);
       }
     }
-    if (stepped) {
-      presenter.present(gpu.frameBuffer);
-      updateHudNow();
-    }
+  }
+  if (stepped) {
+    presenter.present(gpu.frameBuffer);
+    updateHudNow();
   }
   if (now - fpsLast >= 1000) {
     fpsEl.textContent = `${fpsFrames} FPS`;
     fpsFrames = 0;
     fpsLast = now;
   }
+  scheduleLoop();
 }
 
 async function initBoot() {
@@ -437,20 +678,38 @@ async function initBoot() {
 
   // Check embedded ZIP (standalone dist build) or IndexedDB cached ZIP
   if (typeof EMBEDDED_ZIP_B64 !== "undefined" && EMBEDDED_ZIP_B64) {
-    await bootZipBytes(decodeBase64(EMBEDDED_ZIP_B64), false);
+    try {
+      await bootZipBytes(decodeBase64(EMBEDDED_ZIP_B64), false);
+    } catch (err) {
+      setCartStatus(false);
+      showToast("ERR: " + err.message);
+    }
   } else {
     const cached = await loadCachedRom();
     if (cached && cached.length > 1024) {
       try {
         await bootZipBytes(cached, false);
       } catch {
+        await clearCachedRom();
         setCartStatus(false);
       }
     } else {
       setCartStatus(false);
     }
   }
-  requestAnimationFrame(loop);
 }
 
-initBoot();
+if (typeof window !== "undefined" && (location.protocol === "file:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
+  window.__rb = {
+    get cpu() { return cpu; },
+    cheats, gpu, apu, input, presenter,
+    get running() { return running; },
+    get paused() { return paused; },
+    get sessionCheated() { return sessionCheated; },
+  };
+}
+
+initBoot().catch((err) => {
+  console.error("Boot failed:", err);
+  showToast("BOOT ERR: " + err.message);
+});

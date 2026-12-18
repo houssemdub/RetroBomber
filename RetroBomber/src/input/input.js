@@ -44,7 +44,7 @@ export const PRESETS = {
     P1_COIN: ["shift", "5"],
     P1_START: ["enter", "1"],
     P2_UP: ["i"],
-    P2_DOWN: ["k"],
+    P2_DOWN: [";"],
     P2_LEFT: ["u"],
     P2_RIGHT: ["o"],
     P2_A: ["n"],
@@ -63,7 +63,7 @@ export const PRESETS = {
     P1_COIN: ["shift", "5"],
     P1_START: ["enter", "1"],
     P2_UP: ["i"],
-    P2_DOWN: ["k"],
+    P2_DOWN: ["m"],
     P2_LEFT: ["u"],
     P2_RIGHT: ["o"],
     P2_A: ["n"],
@@ -78,6 +78,9 @@ export class Input {
     this.gpPressed = new Set();
     this.layout = "AZERTY";
     this.keyMap = structuredClone(PRESETS.AZERTY);
+    this._keyMapEntries = Object.entries(this.keyMap);
+    this._p1Masks = Object.entries(P1_BIT).map(([btn, bit]) => [btn, ~(1 << bit) & 0xFF]);
+    this._p2Masks = Object.entries(P2_BIT).map(([btn, bit]) => [btn, ~(1 << bit) & 0xFF]);
     this._onKeyDown = this._handleKeyDown.bind(this);
     this._onKeyUp = this._handleKeyUp.bind(this);
     this._onBlur = () => this.pressed.clear();
@@ -100,12 +103,21 @@ export class Input {
   setLayout(layout) {
     this.layout = layout === "QWERTY" ? "QWERTY" : "AZERTY";
     this.keyMap = structuredClone(PRESETS[this.layout]);
+    this._keyMapEntries = Object.entries(this.keyMap);
   }
 
   loadKeyMap(saved, layout) {
     if (layout) this.layout = layout === "QWERTY" ? "QWERTY" : "AZERTY";
-    if (saved && typeof saved === "object") {
-      this.keyMap = { ...structuredClone(PRESETS[this.layout]), ...saved };
+    if (saved && typeof saved === "object" && !Array.isArray(saved)) {
+      const base = structuredClone(PRESETS[this.layout]);
+      for (const [btn, keys] of Object.entries(saved)) {
+        if (Object.prototype.hasOwnProperty.call(base, btn) && Array.isArray(keys)) {
+          const valid = keys.filter((k) => typeof k === "string");
+          if (valid.length > 0) base[btn] = valid;
+        }
+      }
+      this.keyMap = base;
+      this._keyMapEntries = Object.entries(this.keyMap);
     }
   }
 
@@ -114,6 +126,7 @@ export class Input {
     const cur = this.keyMap[btn] || [];
     const arrowKeep = cur.filter((x) => x.startsWith("arrow"));
     this.keyMap[btn] = arrowKeep.length && !k.startsWith("arrow") ? [k, ...arrowKeep] : [k];
+    this._keyMapEntries = Object.entries(this.keyMap);
   }
 
   formatKey(btn) {
@@ -129,7 +142,7 @@ export class Input {
   _matchKey(key) {
     const k = key.toLowerCase();
     const hits = [];
-    for (const [btn, list] of Object.entries(this.keyMap)) {
+    for (const [btn, list] of this._keyMapEntries) {
       if (list.includes(k)) hits.push(btn);
     }
     return hits;
@@ -154,19 +167,36 @@ export class Input {
     if (typeof navigator === "undefined" || !navigator.getGamepads) return;
     this.gpPressed.clear();
     const gps = navigator.getGamepads();
-    const gp = gps && (gps[0] || gps[1]);
-    if (!gp) return;
-    const ax0 = gp.axes[0] || 0;
-    const ax1 = gp.axes[1] || 0;
-    if (gp.buttons[12]?.pressed || ax1 < -0.5) this.gpPressed.add(BUTTON.P1_UP);
-    if (gp.buttons[13]?.pressed || ax1 > 0.5) this.gpPressed.add(BUTTON.P1_DOWN);
-    if (gp.buttons[14]?.pressed || ax0 < -0.5) this.gpPressed.add(BUTTON.P1_LEFT);
-    if (gp.buttons[15]?.pressed || ax0 > 0.5) this.gpPressed.add(BUTTON.P1_RIGHT);
-    if (gp.buttons[0]?.pressed) this.gpPressed.add(BUTTON.P1_A);
-    if (gp.buttons[1]?.pressed || gp.buttons[2]?.pressed) this.gpPressed.add(BUTTON.P1_B);
-    if (gp.buttons[3]?.pressed) this.gpPressed.add(BUTTON.P1_C);
-    if (gp.buttons[8]?.pressed) this.gpPressed.add(BUTTON.P1_COIN);
-    if (gp.buttons[9]?.pressed) this.gpPressed.add(BUTTON.P1_START);
+    if (!gps) return;
+
+    const gp1 = gps[0];
+    if (gp1) {
+      const ax0 = gp1.axes[0] || 0;
+      const ax1 = gp1.axes[1] || 0;
+      if (gp1.buttons[12]?.pressed || ax1 < -0.5) this.gpPressed.add(BUTTON.P1_UP);
+      if (gp1.buttons[13]?.pressed || ax1 > 0.5) this.gpPressed.add(BUTTON.P1_DOWN);
+      if (gp1.buttons[14]?.pressed || ax0 < -0.5) this.gpPressed.add(BUTTON.P1_LEFT);
+      if (gp1.buttons[15]?.pressed || ax0 > 0.5) this.gpPressed.add(BUTTON.P1_RIGHT);
+      if (gp1.buttons[0]?.pressed) this.gpPressed.add(BUTTON.P1_A);
+      if (gp1.buttons[1]?.pressed || gp1.buttons[2]?.pressed) this.gpPressed.add(BUTTON.P1_B);
+      if (gp1.buttons[3]?.pressed) this.gpPressed.add(BUTTON.P1_C);
+      if (gp1.buttons[4]?.pressed || gp1.buttons[5]?.pressed) this.gpPressed.add(BUTTON.P1_D);
+      if (gp1.buttons[8]?.pressed) this.gpPressed.add(BUTTON.P1_COIN);
+      if (gp1.buttons[9]?.pressed) this.gpPressed.add(BUTTON.P1_START);
+    }
+
+    const gp2 = gps[1];
+    if (gp2) {
+      const ax0 = gp2.axes[0] || 0;
+      const ax1 = gp2.axes[1] || 0;
+      if (gp2.buttons[12]?.pressed || ax1 < -0.5) this.gpPressed.add(BUTTON.P2_UP);
+      if (gp2.buttons[13]?.pressed || ax1 > 0.5) this.gpPressed.add(BUTTON.P2_DOWN);
+      if (gp2.buttons[14]?.pressed || ax0 < -0.5) this.gpPressed.add(BUTTON.P2_LEFT);
+      if (gp2.buttons[15]?.pressed || ax0 > 0.5) this.gpPressed.add(BUTTON.P2_RIGHT);
+      if (gp2.buttons[0]?.pressed) this.gpPressed.add(BUTTON.P2_A);
+      if (gp2.buttons[1]?.pressed || gp2.buttons[2]?.pressed) this.gpPressed.add(BUTTON.P2_B);
+      if (gp2.buttons[9]?.pressed) this.gpPressed.add(BUTTON.P2_START);
+    }
   }
 
   isDown(btn) {
@@ -181,16 +211,18 @@ export class Input {
 
   readP1Cnt() {
     let v = 0xFF;
-    for (const [btn, bit] of Object.entries(P1_BIT)) {
-      if (this.isDown(btn)) v &= ~(1 << bit);
+    for (let i = 0; i < this._p1Masks.length; i++) {
+      const [btn, mask] = this._p1Masks[i];
+      if (this.isDown(btn)) v &= mask;
     }
     return v & 0xFF;
   }
 
   readP2Cnt() {
     let v = 0xFF;
-    for (const [btn, bit] of Object.entries(P2_BIT)) {
-      if (this.isDown(btn)) v &= ~(1 << bit);
+    for (let i = 0; i < this._p2Masks.length; i++) {
+      const [btn, mask] = this._p2Masks[i];
+      if (this.isDown(btn)) v &= mask;
     }
     return v & 0xFF;
   }

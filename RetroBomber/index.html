@@ -16,7 +16,7 @@
       --cyan: #38bdf8;
       --green: #34d399;
       --text: #e2e8f0;
-      --muted: #64748b;
+      --muted: #8b9bb4;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body {
@@ -183,6 +183,9 @@
       image-rendering: pixelated;
       image-rendering: crisp-edges;
     }
+    #screen-wrap.hd canvas#screen {
+      image-rendering: auto;
+    }
     #rom-drop {
       position: absolute;
       inset: 0;
@@ -327,7 +330,7 @@
       <section class="retro-box">
         <div class="panel-title"><span>BOMBER STATUS</span></div>
         <div class="hud-grid">
-          <div class="hud-stat clickable" id="box-player" title="Click to change callsign">
+          <div class="hud-stat clickable" id="box-player" role="button" tabindex="0" title="Click to change callsign">
             <div class="hud-label">PLAYER ✎</div>
             <div class="hud-val" id="hud-name">BOMBER1</div>
           </div>
@@ -350,8 +353,8 @@
         <div class="panel-title">
           <span>TOP 10 SCORES</span>
           <span style="display:flex;gap:6px;align-items:center;">
-            <span class="net-badge" id="net-status">SYNC...</span>
-            <button class="icon-btn" id="btn-refresh-scores" title="Refresh leaderboard">↻</button>
+            <span class="net-badge" id="net-status" aria-live="polite">SYNC...</span>
+            <button class="icon-btn" id="btn-refresh-scores" title="Refresh leaderboard" aria-label="Refresh leaderboard">↻</button>
           </span>
         </div>
         <ol id="scoreboard"></ol>
@@ -368,7 +371,7 @@
         </div>
       </div>
 
-      <div id="screen-wrap" class="crt">
+      <div id="screen-wrap" class="hd">
         <canvas id="screen" width="320" height="224"></canvas>
         <div id="rom-drop" class="open">
           <h2>RETRO BOMBER</h2>
@@ -376,7 +379,7 @@
           <button class="btn primary" id="btn-drop-select">[ INSERT NEOBOMBE.ZIP ]</button>
           <input type="file" id="rom-file" accept=".zip" hidden>
         </div>
-        <div id="toast"></div>
+        <div id="toast" aria-live="polite"></div>
       </div>
 
       <div class="toolbar">
@@ -385,7 +388,10 @@
         <button class="btn" id="btn-reset">Reset</button>
         <button class="btn" id="btn-save" title="Quick Save (F5)">Save</button>
         <button class="btn" id="btn-load" title="Quick Load (F8)">Load</button>
-        <button class="btn active" id="btn-scanlines">CRT: ON</button>
+        <button class="btn active" id="btn-hd">HD: ON</button>
+        <button class="btn" id="btn-scanlines">CRT: OFF</button>
+        <button class="btn" id="btn-bios" title="Toggle Open BIOS / dumped neogeo.zip">BIOS: OPEN</button>
+        <input type="file" id="bios-file" accept=".zip" hidden>
         <button class="btn" id="btn-scale">Scale: FIT</button>
         <button class="btn" id="btn-fullscreen">Fullscreen</button>
         <button class="btn" id="btn-mute">Mute</button>
@@ -410,7 +416,7 @@
       <section class="retro-box">
         <div class="panel-title">
           <span>KEY SETTINGS</span>
-          <button class="icon-btn" id="btn-layout">AZERTY</button>
+          <button class="icon-btn" id="btn-layout" aria-label="Toggle keyboard layout">AZERTY</button>
         </div>
         <div class="key-list" id="key-list"></div>
       </section>
@@ -418,11 +424,11 @@
   </div>
 
   <!-- Player Name Gate -->
-  <div id="name-modal">
+  <div id="name-modal" role="dialog" aria-modal="true">
     <div class="retro-box modal-box">
       <h2>ENTER CALLSIGN</h2>
       <p>Your callsign is used for the Global Top 10 Leaderboard (clean uncheated runs only).</p>
-      <input type="text" id="name-input" maxlength="12" placeholder="BOMBER1" autocomplete="off">
+      <input type="text" id="name-input" maxlength="12" placeholder="BOMBER1" autocomplete="off" aria-label="Player callsign">
       <button class="btn primary" id="btn-name-ok">CONFIRM &amp; PLAY</button>
     </div>
   </div>
